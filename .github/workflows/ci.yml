@@ -20,8 +20,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The app uses the macOS 26 SDK (Liquid Glass), so build with the newest stable Xcode on the runner.
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
       - name: Show toolchain
-        run: swift --version
+        run: |
+          xcodebuild -version
+          swift --version
 
       - name: Format check (swift-format)
         run: swift format lint --strict --recursive Sources Tests Package.swift scripts
@@ -31,11 +39,22 @@ jobs:
           command -v swiftlint >/dev/null || brew install swiftlint
           swiftlint lint --strict --quiet
 
+      # Compiler errors and failed tests are also posted as annotations on the run summary.
       - name: Unit tests
-        run: swift test -Xswiftc -warnings-as-errors
+        run: |
+          set -o pipefail
+          swift test -Xswiftc -warnings-as-errors 2>&1 | tee test.log || {
+            grep -E "error:|✘" test.log | head -30 | sed 's/^/::error::/'
+            exit 1
+          }
 
       - name: Release build (warnings as errors)
-        run: swift build -c release -Xswiftc -warnings-as-errors
+        run: |
+          set -o pipefail
+          swift build -c release -Xswiftc -warnings-as-errors 2>&1 | tee build.log || {
+            grep -E "error:" build.log | head -30 | sed 's/^/::error::/'
+            exit 1
+          }
 
       - name: App bundle
         run: ./build-app.sh

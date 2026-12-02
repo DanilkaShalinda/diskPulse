@@ -77,39 +77,60 @@ enum GlassStyle {
     static var isEnabled = true
 }
 
+// Liquid Glass needs the macOS 26 SDK (Swift 6.2, Xcode 26). With an older Xcode the app still builds,
+// using the standard styles.
 extension View {
     /// Liquid Glass on macOS 26 and later, a material on earlier versions.
     @ViewBuilder
     func glassBackground(in shape: some Shape = .capsule) -> some View {
-        if #available(macOS 26, *), GlassStyle.isEnabled {
-            glassEffect(.regular, in: shape)
-        } else if !GlassStyle.isEnabled {
+        #if compiler(>=6.2)
+            if #available(macOS 26, *), GlassStyle.isEnabled {
+                glassEffect(.regular, in: shape)
+            } else {
+                solidBackground(in: shape)
+            }
+        #else
+            solidBackground(in: shape)
+        #endif
+    }
+
+    @ViewBuilder
+    private func solidBackground(in shape: some Shape) -> some View {
+        if GlassStyle.isEnabled {
+            background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(.separator, lineWidth: 0.5))
+        } else {
             background(Color(nsColor: .controlBackgroundColor), in: shape)
                 .overlay(shape.stroke(.separator, lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
-        } else {
-            background(.regularMaterial, in: shape)
-                .overlay(shape.stroke(.separator, lineWidth: 0.5))
         }
     }
 
     /// The app's main action style: glass on macOS 26 and later, bordered elsewhere.
     @ViewBuilder
     func prominentButtonStyle() -> some View {
-        if #available(macOS 26, *), GlassStyle.isEnabled {
-            buttonStyle(.glassProminent)
-        } else {
+        #if compiler(>=6.2)
+            if #available(macOS 26, *), GlassStyle.isEnabled {
+                buttonStyle(.glassProminent)
+            } else {
+                buttonStyle(.borderedProminent)
+            }
+        #else
             buttonStyle(.borderedProminent)
-        }
+        #endif
     }
 
     @ViewBuilder
     func secondaryButtonStyle() -> some View {
-        if #available(macOS 26, *), GlassStyle.isEnabled {
-            buttonStyle(.glass)
-        } else {
+        #if compiler(>=6.2)
+            if #available(macOS 26, *), GlassStyle.isEnabled {
+                buttonStyle(.glass)
+            } else {
+                buttonStyle(.bordered)
+            }
+        #else
             buttonStyle(.bordered)
-        }
+        #endif
     }
 
     /// A rounded card used for summaries.
