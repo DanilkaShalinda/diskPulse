@@ -21,8 +21,20 @@ private final class FakeRemover: FileRemoving, @unchecked Sendable {
         lock.withLock { urls }
     }
 
-    func moveToTrash(_ url: URL) throws {
+    func moveToTrash(_ url: URL) throws -> URL? {
         lock.withLock { urls.append(url) }
+        return URL(filePath: "/Trash/" + url.lastPathComponent)
+    }
+}
+
+/// The apps "running" during a test. Tests change it to simulate apps opening and quitting.
+private final class FakeApps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var apps: [RunningApp] = []
+
+    var current: [RunningApp] {
+        get { lock.withLock { apps } }
+        set { lock.withLock { apps = newValue } }
     }
 }
 
@@ -31,10 +43,13 @@ private final class FakeRemover: FileRemoving, @unchecked Sendable {
 struct ScanViewModelTests {
     private let home: URL
     private let remover = FakeRemover()
+    private let apps = FakeApps()
+    private let history = InMemoryHistoryStore()
+    private let chrome = RunningApp(name: "Google Chrome", bundleID: "com.google.Chrome", processID: 7)
     private let safe: ScanItem
     private let risky: ScanItem
     private let protected: ScanItem
-    private let inUse: ScanItem
+    private let chromeCache: ScanItem
 
     init() throws {
         let home = FileManager.default.temporaryDirectory
@@ -43,7 +58,13 @@ struct ScanViewModelTests {
         safe = try Self.make(home, "Library/Caches/safe", .safe, size: 500)
         risky = try Self.make(home, "Library/Application Support/risky", .risky, size: 300)
         protected = try Self.make(home, "Library/Containers/protected", .protected, size: 900)
-        inUse = try Self.make(home, "Library/Caches/inuse", .safe, size: 100, inUseBy: "Xcode")
+        chromeCache = try Self.make(
+            home,
+            "Library/Caches/Google",
+            .safe,
+            size: 100,
+            matcher: AppMatcher(bundleIDs: [], entryName: "Google")
+        )
     }
 
     private static func make(
@@ -51,7 +72,7 @@ struct ScanViewModelTests {
         _ path: String,
         _ risk: RiskLevel,
         size: Int64,
-        inUseBy: String? = nil
+        matcher: AppMatcher = .none
     ) throws -> ScanItem {
         let url = home.appending(path: path, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -66,16 +87,21 @@ struct ScanViewModelTests {
             size: size,
             lastModified: nil,
             ruleID: "test",
-            inUseBy: inUseBy
+            appMatcher: matcher
         )
     }
 
-    private func makeModel() -> ScanViewModel {
+    private func makeModel(chromeOpen: Bool = false) -> ScanViewModel {
+        apps.current = chromeOpen ? [chrome] : []
         let pathGuard = PathGuard(home: home)
+        let items = [protected, safe, risky, chromeCache].map { $0.checkingUsage(by: apps.current) }
+        let apps = self.apps
         return ScanViewModel(
-            scanner: FakeScanner(result: ScanResult(items: [protected, safe, risky, inUse], unreadable: [])),
+            scanner: FakeScanner(result: ScanResult(items: items, unreadable: [])),
             cleaner: Cleaner(remover: remover, pathGuard: pathGuard),
             pathGuard: pathGuard,
+            historyStore: history,
+            runningApps: { apps.current },
             volumeProvider: { VolumeInfo(total: 1_000, available: 100) }
         )
     }
@@ -90,19 +116,46 @@ struct ScanViewModelTests {
         #expect(model.selection.isEmpty)
     }
 
-    @Test("Protected items and items in use can't be selected")
-    func cannotSelectBlocked() async {
-        let model = makeModel()
+    @Test("Protected items and items of open apps can't be selected")
+    func cannotSelectLocked() async {
+        let model = makeModel(chromeOpen: true)
         await model.scan()
 
         model.toggle(protected)
-        model.toggle(inUse)
+        model.toggle(chromeCache)
         #expect(model.selection.isEmpty)
+        #expect(model.lockedCount == 2)
 
         model.toggle(safe)
         #expect(model.selectedSize == 500)
-        model.toggle(safe)
+    }
+
+    @Test("Quitting the app unlocks its items without scanning again")
+    func unlocksWhenAppQuits() async {
+        let model = makeModel(chromeOpen: true)
+        await model.scan()
+        #expect(model.items.first { $0.id == chromeCache.id }?.lockReason == .appOpen(chrome))
+
+        apps.current = []
+        model.refreshUsage()
+
+        let item = model.items.first { $0.id == chromeCache.id }
+        #expect(item?.isSelectable == true)
+        model.toggle(chromeCache)
+        #expect(model.selection == [chromeCache.id])
+    }
+
+    @Test("Opening the app deselects and locks its items")
+    func locksWhenAppOpens() async {
+        let model = makeModel()
+        await model.scan()
+        model.toggle(chromeCache)
+
+        apps.current = [chrome]
+        model.refreshUsage()
+
         #expect(model.selection.isEmpty)
+        #expect(model.items.first { $0.id == chromeCache.id }?.isSelectable == false)
     }
 
     @Test("Risky items need the extra confirmation before a request can be made")
@@ -117,8 +170,8 @@ struct ScanViewModelTests {
         #expect(try model.makeRequest(acknowledgedRisky: true).items == [risky])
     }
 
-    @Test("Cleaning moves only the confirmed items and removes them from the list")
-    func cleansConfirmedItems() async throws {
+    @Test("Cleaning moves only the confirmed items and logs them in the history")
+    func cleansAndLogs() async throws {
         let model = makeModel()
         await model.scan()
         model.toggle(safe)
@@ -126,23 +179,56 @@ struct ScanViewModelTests {
         await model.clean(try model.makeRequest(acknowledgedRisky: false))
 
         #expect(remover.removed == [safe.url])
-        #expect(!model.items.contains(safe))
+        #expect(!model.items.contains { $0.id == safe.id })
         #expect(model.selection.isEmpty)
-        guard case let .finished(report) = model.phase else {
-            Issue.record("Expected a report")
-            return
-        }
-        #expect(report.movedSize == 500)
+        #expect(model.lastReport?.movedSize == 500)
+        #expect(model.history.count == 1)
+        #expect(model.history.first?.entries.first?.outcome == .movedToTrash(trashPath: "/Trash/safe"))
     }
 
-    @Test("Filters by risk level and category")
-    func filters() async {
+    @Test("An item whose app opened after the review is skipped and reported, not deleted")
+    func skipsItemsLockedAfterReview() async throws {
+        let model = makeModel()
+        await model.scan()
+        model.toggle(safe)
+        model.toggle(chromeCache)
+        let request = try model.makeRequest(acknowledgedRisky: false)
+
+        apps.current = [chrome]
+        await model.clean(request)
+
+        #expect(remover.removed == [safe.url])
+        #expect(model.lastReport?.failed.map(\.item.id) == [chromeCache.id])
+        #expect(model.history.first?.failedCount == 1)
+    }
+
+    @Test("Clearing the history removes the log only")
+    func clearsHistory() async throws {
+        let model = makeModel()
+        await model.scan()
+        model.toggle(safe)
+        await model.clean(try model.makeRequest(acknowledgedRisky: false))
+
+        await model.clearHistory()
+
+        #expect(model.history.isEmpty)
+        #expect(remover.removed == [safe.url])
+    }
+
+    @Test("Filters by risk level, category and search, and sorts")
+    func filtersAndSorts() async {
         let model = makeModel()
         await model.scan()
 
+        #expect(model.visibleItems.map(\.size) == [900, 500, 300, 100])
+        model.sortOrder = .name
+        #expect(model.visibleItems.map(\.name) == ["Google", "protected", "risky", "safe"])
+
         model.visibleRisks = [.safe]
-        #expect(Set(model.visibleItems) == [safe, inUse])
-        model.kindFilter = .log
+        #expect(Set(model.visibleItems.map(\.id)) == [safe.id, chromeCache.id])
+        model.searchText = "goo"
+        #expect(model.visibleItems.map(\.id) == [chromeCache.id])
+        model.sidebar = .kind(.log)
         #expect(model.visibleItems.isEmpty)
     }
 }

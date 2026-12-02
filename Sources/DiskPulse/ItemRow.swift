@@ -1,114 +1,80 @@
-import AppKit
 import DiskPulseCore
 import SwiftUI
 
-/// One found item: a checkbox, what it is, its risk level and size. Click the row to see details.
+/// One found item: a checkbox (or a lock), what it is, its risk level and size.
 struct ItemRow: View {
     let item: ScanItem
     let model: ScanViewModel
-    @State private var expanded = false
+    /// Shows the item in the inspector, for example to explain a lock.
+    let showDetails: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Toggle(isOn: selectionBinding) { EmptyView() }
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                    .disabled(!item.isSelectable)
-                    .help(item.notSelectableReason ?? "Select to delete")
-                    .accessibilityLabel("Select \(item.name)")
+        HStack(spacing: 12) {
+            selectionControl
+                .frame(width: 20)
 
-                Image(systemName: item.isSelectable ? item.kind.symbol : "lock.fill")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20)
+            IconTile(symbol: item.kind.symbol + ".fill", tint: item.isSelectable ? item.kind.tint : .gray)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.body.weight(.medium))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+                if case let .appOpen(app) = item.lockReason {
+                    Label("\(app.name) is open", systemImage: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                         .lineLimit(1)
+                } else {
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-
-                Spacer()
-
-                if let app = item.inUseBy {
-                    Text("\(app) is open")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                RiskTag(risk: item.risk)
-                Text(ByteFormat.string(item.size))
-                    .font(.body.monospacedDigit())
-                    .frame(minWidth: 80, alignment: .trailing)
-                Image(systemName: "chevron.right")
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                    .foregroundStyle(.tertiary)
             }
-            .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.snappy) { expanded.toggle() } }
 
-            if expanded {
-                details
-                    .padding(.leading, 58)
-                    .transition(.opacity)
-            }
+            Spacer(minLength: 12)
+
+            RiskTag(risk: item.risk)
+            Text(ByteFormat.string(item.size))
+                .font(.body.monospacedDigit())
+                .frame(minWidth: 76, alignment: .trailing)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 5)
+        .opacity(item.isSelectable ? 1 : 0.75)
+        .contextMenu {
+            if item.isSelectable {
+                Button(model.isSelected(item) ? "Deselect" : "Select for Deletion") { model.toggle(item) }
+            }
+            Button("Show Details") { showDetails() }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+        }
+    }
+
+    @ViewBuilder private var selectionControl: some View {
+        if let reason = item.lockReason {
+            Button(action: showDetails) {
+                Image(systemName: "lock.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Locked: \(reason.title). Click to see why.")
+            .accessibilityLabel("Locked: \(reason.title). Show why.")
+        } else {
+            Toggle(isOn: Binding(get: { model.isSelected(item) }, set: { _ in model.toggle(item) })) {
+                EmptyView()
+            }
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .help("Select to delete")
+            .accessibilityLabel("Select \(item.name)")
+        }
     }
 
     private var subtitle: String {
-        var parts = [item.kind.title, item.owner]
+        var parts = [item.owner]
         if let date = item.lastModified {
             parts.append("changed \(date.formatted(.relative(presentation: .named)))")
         }
         return parts.joined(separator: " · ")
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DetailLine(title: "What it is", text: item.whatItIs)
-            DetailLine(title: "If you delete it", text: item.ifDeleted)
-            DetailLine(title: "Risk", text: item.risk.summary)
-            if let reason = item.notSelectableReason, item.risk.allowsDeletion {
-                DetailLine(title: "Can't select", text: reason)
-            }
-            HStack {
-                Text(item.url.path)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Button("Show in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
-                }
-                .buttonStyle(.link)
-                .font(.caption)
-            }
-        }
-    }
-
-    private var selectionBinding: Binding<Bool> {
-        Binding(get: { model.isSelected(item) }, set: { _ in model.toggle(item) })
-    }
-}
-
-private struct DetailLine: View {
-    let title: String
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 100, alignment: .leading)
-            Text(text)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 }

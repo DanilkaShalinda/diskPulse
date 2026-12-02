@@ -23,6 +23,8 @@
 - [Why DiskPulse](#why-diskpulse)
 - [You stay in control](#you-stay-in-control)
 - [Risk levels](#risk-levels)
+- [Locked items](#locked-items)
+- [History and reports](#history-and-reports)
 - [What DiskPulse looks at](#what-diskpulse-looks-at)
 - [Install](#install)
 - [Full Disk Access](#full-disk-access)
@@ -48,8 +50,9 @@ DiskPulse is built around one rule: **only you delete things.**
 - After a scan **nothing is selected**. You tick each item yourself.
 - Deleting takes two steps: select, then confirm on a review screen that lists every item and the total size.
 - **Risky** items need an extra confirmation.
-- **Protected** items and files of apps that are open **can't be selected** at all.
+- **Protected** items and files of apps that are open **can't be selected** at all, and DiskPulse tells you why.
 - Items go to the **Trash**, so you can put them back until you empty it.
+- Every cleanup is **recorded in History**.
 - Scanning only reads. It never changes anything.
 
 <p align="center">
@@ -66,6 +69,32 @@ DiskPulse is built around one rule: **only you delete things.**
 | 🔒 **Protected** | macOS or an app needs it | Swap files, Docker's disk image | No. Shown so you know where the space went |
 
 Each item also shows its **type** (Cache, Log, Developer, Backup, Installer, App data, Your files, System), the **app it belongs to**, its **size** and when it last **changed**.
+
+## Locked items
+
+Some items show a 🔒 instead of a checkbox. Click the lock, or the item, and the details panel explains why:
+
+| Lock | Why | What you can do |
+|---|---|---|
+| **Protected** | macOS or an app needs it, like swap files or Docker's disk | Nothing. DiskPulse shows it so you know where your space went |
+| **App is open**, for example "Google Chrome is open" | The app is using these files right now. Deleting them could make it crash or lose data | Quit the app, or click **Quit Google Chrome** in the details panel. The item unlocks automatically, without scanning again |
+
+If an app opens after you reviewed your selection, its items are skipped and listed in the report as not moved.
+
+## History and reports
+
+Every cleanup you confirm is saved to a log on your Mac: each item's name, type, risk level, size, original location, and where it went in the Trash, or why it couldn't be moved.
+
+- **History** in the sidebar shows every cleanup, newest first, with totals.
+- Right-click an entry to **Show in Trash** (to put it back) or copy its original location.
+- **Export** saves a readable **text report** or a **CSV spreadsheet** for Numbers or Excel.
+- **Clear History** deletes only the log. Items already in the Trash stay there.
+
+The log is stored at `~/Library/Application Support/DiskPulse/cleanup-history.json`.
+
+<p align="center">
+  <img src="docs/screenshot-history.png" width="820" alt="The History screen, showing totals and two past cleanups with each item's risk level, size and where it went">
+</p>
 
 ## What DiskPulse looks at
 
@@ -94,7 +123,7 @@ cd DiskPulse
 
 You need Xcode 16 or later (or its command-line tools). The app is signed for your own Mac only. To share it with others it would need a Developer ID signature and Apple notarization.
 
-DiskPulse opens as a normal window and also adds a **free space indicator to the menu bar**.
+DiskPulse opens as a normal window and also adds a **free space indicator to the menu bar**. On macOS 26 and later it uses the Liquid Glass design; on earlier versions it falls back to the standard look.
 
 ## Full Disk Access
 
@@ -105,7 +134,11 @@ Most places can be scanned without extra permission. A few, such as iPhone backu
 ```
 SwiftUI views ──► ScanViewModel ──► DiskScanner ──► FileProbe (read-only)
                        │
+                       ├── app launched / quit ──► AppMatcher ──► lock or unlock items
+                       │
                        └── confirmed DeletionRequest ──► Cleaner ──► PathGuard ──► Trash
+                                                            │
+                                                            └──► CleanupRecord ──► History log
 ```
 
 | Part | Role |
@@ -114,7 +147,9 @@ SwiftUI views ──► ScanViewModel ──► DiskScanner ──► FileProbe 
 | `DiskScanner` | Finds and measures items in parallel. Read-only. Marks items of running apps as in use |
 | `DeletionRequest` | The only way to ask for deletion. Refuses empty selections, Protected items, items in use, unconfirmed Risky items and unsafe paths |
 | `PathGuard` | A final check, independent of the rules: never system locations, never whole folders like `~/Library` or `~/Documents`, never symbolic links, nothing outside your home folder and `/Applications` |
-| `Cleaner` | Checks each path again, then moves it to the Trash and reports what happened |
+| `Cleaner` | Checks each path again, then moves it to the Trash and reports what happened, including where each item went |
+| `AppMatcher`, `LockReason` | Work out which open app is using an item, and explain every lock in plain words |
+| `FileHistoryStore`, `HistoryReport` | Save each cleanup to the history log, and turn it into text and CSV reports |
 
 `DiskPulseCore` has no UI code, so the safety rules are tested on their own.
 
@@ -146,9 +181,11 @@ The code uses **Swift 6 language mode** with complete concurrency checking, and 
 | Deletion request | Empty selection, Protected and in-use items, Risky confirmation, unsafe paths |
 | Cleaner | Moving, re-checking items that changed after review, reporting failures |
 | Rule catalog | Unique IDs, explanations, personal data never Safe, no rule targets a whole folder |
-| Main window state | Nothing pre-selected, blocked items can't be selected, cleaning only what was confirmed |
+| Locks | Matching open apps, unlocking when an app quits, explanations |
+| Cleanup history | Records, Trash locations, saving and clearing the log, CSV and text reports |
+| Main window state | Nothing pre-selected, locked items can't be selected, items unlock when their app quits, skipping items locked after review, logging, search and sorting |
 
-**Screenshots** come from sample data, never real files: `swift build && .build/debug/DiskPulse -demo` (add `-demo-review` to open the review screen). Demo mode exists only in debug builds.
+**Screenshots** come from sample data, never real files: `swift build && .build/debug/DiskPulse -demo` (add `-demo-review` or `-demo-history`). Demo mode exists only in debug builds.
 
 **Adding a place to scan:** add a `CleanupRule` to [`RuleCatalog.swift`](Sources/DiskPulseCore/RuleCatalog.swift) with an honest risk level and plain-language explanations, then add a test.
 

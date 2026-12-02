@@ -42,29 +42,55 @@ public struct DeletionRequest: Sendable, Equatable {
 
 /// Moves files to the Trash.
 public protocol FileRemoving: Sendable {
-    func moveToTrash(_ url: URL) throws
+    /// Moves `url` to the Trash and returns where it ended up, if known.
+    func moveToTrash(_ url: URL) throws -> URL?
 }
 
 public struct TrashRemover: FileRemoving {
     public init() {}
 
-    public func moveToTrash(_ url: URL) throws {
-        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    public func moveToTrash(_ url: URL) throws -> URL? {
+        var resulting: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+        return resulting as URL?
     }
 }
 
 /// What happened after the user confirmed a deletion.
 public struct CleanupReport: Sendable, Equatable {
+    public struct Moved: Sendable, Equatable {
+        public let item: ScanItem
+        /// Where the item is in the Trash, so it can be found and put back.
+        public let trashURL: URL?
+
+        public init(item: ScanItem, trashURL: URL?) {
+            self.item = item
+            self.trashURL = trashURL
+        }
+    }
+
     public struct Failure: Sendable, Equatable {
         public let item: ScanItem
         public let reason: String
+
+        public init(item: ScanItem, reason: String) {
+            self.item = item
+            self.reason = reason
+        }
     }
 
-    public let moved: [ScanItem]
+    public let date: Date
+    public let moved: [Moved]
     public let failed: [Failure]
 
+    public init(date: Date, moved: [Moved], failed: [Failure]) {
+        self.date = date
+        self.moved = moved
+        self.failed = failed
+    }
+
     public var movedSize: Int64 {
-        moved.reduce(0) { $0 + $1.size }
+        moved.reduce(0) { $0 + $1.item.size }
     }
 }
 
@@ -79,20 +105,20 @@ public struct Cleaner: Sendable {
         self.pathGuard = pathGuard
     }
 
-    public func perform(_ request: DeletionRequest) async -> CleanupReport {
-        var moved: [ScanItem] = []
+    public func perform(_ request: DeletionRequest, date: Date = .now) async -> CleanupReport {
+        var moved: [CleanupReport.Moved] = []
         var failed: [CleanupReport.Failure] = []
         for item in request.items {
             do {
                 // Check again: the disk may have changed since the user reviewed the list.
                 try pathGuard.check(item.url)
-                try remover.moveToTrash(item.url)
-                moved.append(item)
+                let trashURL = try remover.moveToTrash(item.url)
+                moved.append(.init(item: item, trashURL: trashURL))
             } catch {
                 failed.append(.init(item: item, reason: Self.describe(error)))
             }
         }
-        return CleanupReport(moved: moved, failed: failed)
+        return CleanupReport(date: date, moved: moved, failed: failed)
     }
 
     static func describe(_ error: any Error) -> String {

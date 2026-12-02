@@ -155,26 +155,13 @@ public struct DiskScanner: Scanning {
             size: measurement.size,
             lastModified: measurement.lastModified,
             ruleID: rule.id,
-            inUseBy: InUseDetector.app(using: candidate.rule, entryName: candidate.name, runningApps: runningApps)
+            appMatcher: AppMatcher(
+                bundleIDs: rule.bundleIDs,
+                // Per-entry rules without a fixed owner name folders after the app.
+                entryName: rule.owner == nil ? candidate.name : nil
+            )
         )
-    }
-}
-
-/// Decides whether a running app is using an item.
-enum InUseDetector {
-    static func app(using rule: CleanupRule, entryName: String, runningApps: [RunningApp]) -> String? {
-        if let app = runningApps.first(where: { $0.bundleID.map(rule.bundleIDs.contains) ?? false }) {
-            return app.name
-        }
-        // Per-entry rules without a fixed owner name folders after the app, such as
-        // "com.spotify.client" or "JetBrains". Match those to running apps.
-        guard rule.owner == nil else { return nil }
-        let entry = entryName.lowercased()
-        return runningApps.first { app in
-            if app.name.lowercased() == entry { return true }
-            guard let bundleID = app.bundleID?.lowercased() else { return false }
-            return bundleID == entry || bundleID.hasPrefix("com.\(entry).")
-        }?.name
+        .checkingUsage(by: runningApps)
     }
 }
 

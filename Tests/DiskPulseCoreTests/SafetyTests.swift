@@ -18,14 +18,14 @@ struct RiskLevelTests {
     @Test(
         "A Protected item or an item in use can't be selected",
         arguments: [
-            (RiskLevel.protected, nil as String?),
-            (RiskLevel.safe, "Xcode"),
+            (RiskLevel.protected, nil as RunningApp?),
+            (RiskLevel.safe, RunningApp(name: "Xcode", bundleID: "com.apple.dt.Xcode")),
         ]
     )
-    func notSelectable(risk: RiskLevel, inUseBy: String?) {
-        let item = ScanItem.fixture(url: URL(filePath: "/tmp/x"), risk: risk, inUseBy: inUseBy)
+    func notSelectable(risk: RiskLevel, usedBy: RunningApp?) {
+        let item = ScanItem.fixture(url: URL(filePath: "/tmp/x"), risk: risk, usedBy: usedBy)
         #expect(!item.isSelectable)
-        #expect(item.notSelectableReason != nil)
+        #expect(item.lockReason != nil)
     }
 }
 
@@ -113,7 +113,10 @@ struct DeletionRequestTests {
     func refusesUnselectable() throws {
         let home = try TemporaryHome()
         let url = try home.folder("Library/Caches/thing")
-        for item in [ScanItem.fixture(url: url, risk: .protected), .fixture(url: url, inUseBy: "Xcode")] {
+        for item in [
+            ScanItem.fixture(url: url, risk: .protected),
+            .fixture(url: url, usedBy: RunningApp(name: "Xcode", bundleID: nil)),
+        ] {
             #expect(throws: DeletionRequest.Problem.notSelectable(url)) {
                 try DeletionRequest(items: [item], acknowledgedRisky: true, pathGuard: PathGuard(home: home.url))
             }

@@ -43,7 +43,7 @@ extension ScanItem {
         url: URL,
         risk: RiskLevel = .safe,
         size: Int64 = 1_000,
-        inUseBy: String? = nil
+        usedBy: RunningApp? = nil
     ) -> ScanItem {
         ScanItem(
             url: url,
@@ -56,7 +56,7 @@ extension ScanItem {
             size: size,
             lastModified: nil,
             ruleID: "test",
-            inUseBy: inUseBy
+            usedBy: usedBy
         )
     }
 }
@@ -87,8 +87,9 @@ final class RecordingRemover: FileRemoving, @unchecked Sendable {
         lock.withLock { urls }
     }
 
-    func moveToTrash(_ url: URL) throws {
+    func moveToTrash(_ url: URL) throws -> URL? {
         if failing.contains(url) { throw CocoaError(.fileWriteNoPermission) }
         lock.withLock { urls.append(url) }
+        return URL(filePath: "/Trash/" + url.lastPathComponent)
     }
 }

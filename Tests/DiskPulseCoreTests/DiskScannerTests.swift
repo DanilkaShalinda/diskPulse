@@ -80,7 +80,7 @@ struct DiskScannerTests {
 
         let items = await scan(home, apps: apps).items
         #expect(items.count == 3)
-        #expect(items.allSatisfy { $0.inUseBy != nil && !$0.isSelectable })
+        #expect(items.allSatisfy { $0.usedBy != nil && !$0.isSelectable })
     }
 
     @Test("Sorts items largest first")

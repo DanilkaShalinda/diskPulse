@@ -2,7 +2,7 @@ import Foundation
 
 /// How risky it is to delete an item. The level decides whether the item can be selected at all
 /// and what warnings the user sees before deleting it.
-public enum RiskLevel: Int, CaseIterable, Comparable, Sendable {
+public enum RiskLevel: Int, CaseIterable, Comparable, Codable, Sendable {
     /// Rebuilt automatically. Nothing is lost.
     case safe
     /// Safe, but has a cost: a re-download, a rebuild or a slower first launch.
@@ -41,7 +41,7 @@ public enum RiskLevel: Int, CaseIterable, Comparable, Sendable {
 }
 
 /// What kind of data an item is.
-public enum ItemKind: String, CaseIterable, Sendable {
+public enum ItemKind: String, CaseIterable, Codable, Sendable {
     case cache
     case log
     case developer
@@ -97,8 +97,10 @@ public struct ScanItem: Identifiable, Hashable, Sendable {
     /// The most recent modification of anything inside the item.
     public let lastModified: Date?
     public let ruleID: String
-    /// Set when an app that owns the item is running. Items in use can't be selected.
-    public let inUseBy: String?
+    /// Which running apps count as using this item.
+    public let appMatcher: AppMatcher
+    /// The open app that is using the item, if any. Items in use can't be selected.
+    public private(set) var usedBy: RunningApp?
 
     public init(
         url: URL,
@@ -111,7 +113,8 @@ public struct ScanItem: Identifiable, Hashable, Sendable {
         size: Int64,
         lastModified: Date?,
         ruleID: String,
-        inUseBy: String? = nil
+        appMatcher: AppMatcher = .none,
+        usedBy: RunningApp? = nil
     ) {
         self.url = url
         self.name = name
@@ -123,19 +126,64 @@ public struct ScanItem: Identifiable, Hashable, Sendable {
         self.size = size
         self.lastModified = lastModified
         self.ruleID = ruleID
-        self.inUseBy = inUseBy
+        self.appMatcher = appMatcher
+        self.usedBy = usedBy
+    }
+
+    /// The same item, with `usedBy` worked out again for the apps running now.
+    public func checkingUsage(by runningApps: [RunningApp]) -> ScanItem {
+        var copy = self
+        copy.usedBy = appMatcher.match(in: runningApps)
+        return copy
+    }
+
+    /// Why the item is locked, or `nil` if the user can select it.
+    public var lockReason: LockReason? {
+        if !risk.allowsDeletion { return .protected }
+        if let usedBy { return .appOpen(usedBy) }
+        return nil
     }
 
     /// Whether the user may select this item for deletion.
     public var isSelectable: Bool {
-        risk.allowsDeletion && inUseBy == nil
+        lockReason == nil
+    }
+}
+
+/// Why an item can't be selected.
+public enum LockReason: Hashable, Sendable {
+    /// macOS or an app needs the item. It stays locked.
+    case protected
+    /// An open app is using the item. It unlocks when the app quits.
+    case appOpen(RunningApp)
+
+    public var title: String {
+        switch self {
+        case .protected: "Protected"
+        case let .appOpen(app): "\(app.name) is open"
+        }
     }
 
-    /// Why the item can't be selected, or `nil` if it can.
-    public var notSelectableReason: String? {
-        if !risk.allowsDeletion { return risk.summary }
-        if let inUseBy { return "\(inUseBy) is open. Quit it first, then scan again." }
-        return nil
+    /// Why it's locked, in plain words.
+    public var explanation: String {
+        switch self {
+        case .protected:
+            "macOS or an app needs this. DiskPulse shows it so you know where your space went, "
+                + "but it never deletes it."
+        case let .appOpen(app):
+            "\(app.name) is using these files right now. Deleting them while it runs could make it "
+                + "crash or lose data."
+        }
+    }
+
+    /// What the user can do about it, or `nil` if nothing.
+    public var resolution: String? {
+        switch self {
+        case .protected:
+            nil
+        case let .appOpen(app):
+            "Quit \(app.name). The item unlocks automatically, without scanning again."
+        }
     }
 }
 
@@ -143,9 +191,38 @@ public struct ScanItem: Identifiable, Hashable, Sendable {
 public struct RunningApp: Hashable, Sendable {
     public let name: String
     public let bundleID: String?
+    public let processID: Int32
 
-    public init(name: String, bundleID: String?) {
+    public init(name: String, bundleID: String?, processID: Int32 = 0) {
         self.name = name
         self.bundleID = bundleID
+        self.processID = processID
+    }
+}
+
+/// Decides which running app, if any, is using an item.
+public struct AppMatcher: Hashable, Sendable {
+    /// Bundle IDs of apps known to use the item, such as Xcode for DerivedData.
+    public let bundleIDs: Set<String>
+    /// For folders named after their app, such as "com.spotify.client" or "JetBrains".
+    public let entryName: String?
+
+    public static let none = AppMatcher(bundleIDs: [], entryName: nil)
+
+    public init(bundleIDs: Set<String>, entryName: String?) {
+        self.bundleIDs = bundleIDs
+        self.entryName = entryName
+    }
+
+    public func match(in runningApps: [RunningApp]) -> RunningApp? {
+        if let app = runningApps.first(where: { $0.bundleID.map(bundleIDs.contains) ?? false }) {
+            return app
+        }
+        guard let entry = entryName?.lowercased() else { return nil }
+        return runningApps.first { app in
+            if app.name.lowercased() == entry { return true }
+            guard let bundleID = app.bundleID?.lowercased() else { return false }
+            return bundleID == entry || bundleID.hasPrefix("com.\(entry).")
+        }
     }
 }

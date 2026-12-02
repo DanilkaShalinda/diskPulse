@@ -17,6 +17,68 @@
         /// Sample disk numbers, so screenshots don't show the real disk.
         static let volume = VolumeInfo(total: 494_000_000_000, available: 41_300_000_000)
 
+        /// Sample history, so screenshots never show real cleanups.
+        static let historyStore = InMemoryHistoryStore(records: [
+            CleanupRecord(
+                date: Date(timeIntervalSinceNow: -2 * 86_400),
+                entries: [
+                    sampleEntry(
+                        "Xcode DerivedData",
+                        "Xcode",
+                        .developer,
+                        .safe,
+                        6.3,
+                        "Library/Developer/Xcode/DerivedData"
+                    ),
+                    sampleEntry("npm cache", "npm", .developer, .caution, 2.1, ".npm/_cacache"),
+                ]
+            ),
+            CleanupRecord(
+                date: Date(timeIntervalSinceNow: -9 * 86_400),
+                entries: [
+                    sampleEntry(
+                        "com.spotify.client",
+                        "com.spotify.client",
+                        .cache,
+                        .safe,
+                        1.4,
+                        "Library/Caches/com.spotify.client"
+                    ),
+                    sampleEntry(
+                        "Old installer.dmg",
+                        "You",
+                        .userFile,
+                        .risky,
+                        0.9,
+                        "Downloads/Old installer.dmg",
+                        failure: "macOS didn't allow it. The file may belong to another user or app."
+                    ),
+                ]
+            ),
+        ])
+
+        // swiftlint:disable:next function_parameter_count
+        private static func sampleEntry(
+            _ name: String,
+            _ owner: String,
+            _ kind: ItemKind,
+            _ risk: RiskLevel,
+            _ gigabytes: Double,
+            _ path: String,
+            failure: String? = nil
+        ) -> CleanupRecord.Entry {
+            CleanupRecord.Entry(
+                name: name,
+                owner: owner,
+                kind: kind,
+                risk: risk,
+                size: Int64(gigabytes * 1_000_000_000),
+                originalPath: "/Users/you/" + path,
+                outcome: failure.map { .failed(reason: $0) }
+                    ?? .movedToTrash(trashPath: "/Users/you/.Trash/" + (path as NSString).lastPathComponent)
+            )
+        }
+
         /// One sample item. Its kind, risk level and explanations come from the real rule.
         private struct Sample {
             let rule: String
@@ -24,7 +86,7 @@
             var name: String?
             let gigabytes: Double
             let daysAgo: Double
-            var inUseBy: String?
+            var usedBy: String?
         }
 
         private static let samples = [
@@ -48,7 +110,7 @@
                 path: "Library/Caches/Google",
                 gigabytes: 4.9,
                 daysAgo: 0.1,
-                inUseBy: "Google Chrome"
+                usedBy: "Google Chrome"
             ),
             Sample(rule: "xcode.derivedData", path: "Library/Developer/Xcode/DerivedData", gigabytes: 4.2, daysAgo: 6),
             Sample(
@@ -85,7 +147,7 @@
                 size: Int64(sample.gigabytes * 1_000_000_000),
                 lastModified: Date(timeIntervalSinceNow: -sample.daysAgo * 86_400),
                 ruleID: rule.id,
-                inUseBy: sample.inUseBy
+                usedBy: sample.usedBy.map { RunningApp(name: $0, bundleID: nil) }
             )
         }
     }
