@@ -92,16 +92,16 @@ struct ScanViewModelTests {
     }
 
     private func makeModel(chromeOpen: Bool = false) -> ScanViewModel {
-        apps.current = chromeOpen ? [chrome] : []
+        let runningApps = apps
+        runningApps.current = chromeOpen ? [chrome] : []
         let pathGuard = PathGuard(home: home)
-        let items = [protected, safe, risky, chromeCache].map { $0.checkingUsage(by: apps.current) }
-        let apps = self.apps
+        let items = [protected, safe, risky, chromeCache].map { $0.checkingUsage(by: runningApps.current) }
         return ScanViewModel(
             scanner: FakeScanner(result: ScanResult(items: items, unreadable: [])),
             cleaner: Cleaner(remover: remover, pathGuard: pathGuard),
             pathGuard: pathGuard,
             historyStore: history,
-            runningApps: { apps.current },
+            runningApps: { runningApps.current },
             volumeProvider: { VolumeInfo(total: 1_000, available: 100) }
         )
     }
