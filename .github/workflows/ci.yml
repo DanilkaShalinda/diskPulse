@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, test and build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show toolchain
+        run: swift --version
+
+      - name: Format check (swift-format)
+        run: swift format lint --strict --recursive Sources Tests Package.swift scripts
+
+      - name: Lint (SwiftLint)
+        run: |
+          command -v swiftlint >/dev/null || brew install swiftlint
+          swiftlint lint --strict --quiet
+
+      - name: Unit tests
+        run: swift test -Xswiftc -warnings-as-errors
+
+      - name: Release build (warnings as errors)
+        run: swift build -c release -Xswiftc -warnings-as-errors
+
+      - name: App bundle
+        run: ./build-app.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: DiskPulse-app
+          path: build/DiskPulse.app
+          retention-days: 14
